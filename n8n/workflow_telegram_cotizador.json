@@ -23,7 +23,7 @@
         "url": "http://backend:8000/api/v1/mensaje",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"chat_id\": \"{{ String($json.message.chat.id) }}\",\n  \"cliente_nombre\": \"{{ $json.message.from.first_name || 'Cliente' }}\",\n  \"texto\": \"{{ ($json.message.text || '').replace(/\"/g, '\\\\\"') }}\"\n}",
+        "jsonBody": "={{ JSON.stringify({ chat_id: String($json.message.chat.id), cliente_nombre: $json.message.from?.first_name || 'Cliente', texto: $json.message.text || $json.message.caption || '' }) }}",
         "options": {}
       },
       "id": "a1b2c3d4-0001-4000-8000-000000000002",
