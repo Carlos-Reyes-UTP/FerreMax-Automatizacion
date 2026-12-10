@@ -1,6 +1,7 @@
 """Pruebas unitarias de cálculo de IGV (18%), redondeo y validación de stock."""
 
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
@@ -10,11 +11,20 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.config import ahora_lima
 from app.database import Base, get_db
 from app.main import app
 from app.models import Compra, Cotizacion, Producto
 from app.pricing_service import calcular_totales, evaluar_cotizacion
 from app.schemas import AnalisisPedidoIA, ItemExtraido
+
+
+def _proxima_fecha_habil(dias_adelante: int = 1) -> str:
+    """Retorna una fecha futura válida (lunes a sábado) en formato DD/MM/AAAA."""
+    fecha = ahora_lima().date() + timedelta(days=dias_adelante)
+    if fecha.weekday() == 6:  # Domingo
+        fecha += timedelta(days=1)
+    return fecha.strftime("%d/%m/%Y")
 
 
 def _catalogo_prueba() -> dict[str, dict]:
@@ -252,12 +262,13 @@ def test_flujo_cotizacion_no_descuenta_stock_hasta_aceptacion_compra(monkeypatch
             assert db.query(Compra).count() == 0
 
         # Paso 3: Cliente envía Dirección y Fecha de Entrega -> pasa a PENDIENTE_COMPRA sin descontar stock
+        fecha_entrega = _proxima_fecha_habil()
         monkeypatch.setattr(
             "app.gemini_service.analizar_mensaje",
             lambda **kwargs: AnalisisPedidoIA(
                 intencion="ACEPTAR_COT",
                 cliente_nombre="Carlos",
-                fecha_entrega="07/12/2026",
+                fecha_entrega=fecha_entrega,
                 codigo_cotizacion="",
                 dni="",
                 nombre_completo="",
@@ -283,7 +294,7 @@ def test_flujo_cotizacion_no_descuenta_stock_hasta_aceptacion_compra(monkeypatch
             assert cot.dni_cliente == "71234567"
             assert cot.nombre_completo_cliente == "Carlos Alberto Reyes"
             assert cot.direccion_entrega == "Av. Pardo 450, Chimbote"
-            assert cot.fecha_entrega_solicitada == "07/12/2026"
+            assert cot.fecha_entrega_solicitada == fecha_entrega
             assert "10 bolsas de cemento sol" in (cot.solicitud_cliente or "")
             assert db.query(Compra).count() == 0
 
@@ -313,7 +324,7 @@ def test_flujo_cotizacion_no_descuenta_stock_hasta_aceptacion_compra(monkeypatch
             f"/api/v1/cotizaciones/{codigo}/decidir-compra",
             json={
                 "accion": "CONFIRMAR",
-                "fecha_entrega_confirmada": "07/12/2026",
+                "fecha_entrega_confirmada": fecha_entrega,
                 "mensaje_personalizado": "Despacho programado por la mañana.",
             },
         )
@@ -328,12 +339,12 @@ def test_flujo_cotizacion_no_descuenta_stock_hasta_aceptacion_compra(monkeypatch
             compra = db.query(Compra).filter(Compra.codigo_cotizacion == codigo).first()
             assert prod.stock_actual == 90
             assert cot.estado == "COMPRADA"
-            assert cot.fecha_entrega_solicitada == "07/12/2026"
+            assert cot.fecha_entrega_solicitada == fecha_entrega
             assert compra is not None
             assert compra.dni_cliente == "71234567"
             assert compra.nombre_completo_cliente == "Carlos Alberto Reyes"
             assert compra.direccion_entrega == "Av. Pardo 450, Chimbote"
-            assert compra.fecha_entrega_confirmada == "07/12/2026"
+            assert compra.fecha_entrega_confirmada == fecha_entrega
             assert float(compra.total) == 295.00
     finally:
         app.dependency_overrides.clear()
@@ -355,6 +366,9 @@ def test_aprobar_manual_incluye_mensaje_personalizado_y_no_descuenta_stock(monke
         finally:
             db.close()
 
+    fecha_inicial = _proxima_fecha_habil(dias_adelante=1)
+    fecha_actualizada = _proxima_fecha_habil(dias_adelante=2)
+
     with TestingSession() as db:
         db.add(
             Producto(
@@ -371,7 +385,7 @@ def test_aprobar_manual_incluye_mensaje_personalizado_y_no_descuenta_stock(monke
                 codigo_cotizacion="MAR-0612",
                 chat_id="999",
                 cliente_nombre="María",
-                fecha_entrega_solicitada="08/12/2026",
+                fecha_entrega_solicitada=fecha_inicial,
                 items_json=[{"sku": "LAD-KIN-18", "cantidad": 60, "valor_unitario": 650.0, "subtotal_item": 39000.0}],
                 subtotal=39000.00,
                 igv=7020.00,
@@ -411,7 +425,7 @@ def test_aprobar_manual_incluye_mensaje_personalizado_y_no_descuenta_stock(monke
             "/api/v1/cotizaciones/MAR-0612/aprobar",
             json={
                 "items": [{"sku": "LAD-KIN-18", "cantidad": 40}],
-                "fecha_entrega_solicitada": "09/12/2026",
+                "fecha_entrega_solicitada": fecha_actualizada,
                 "mensaje_personalizado": "Ajustamos a 40 millares por disponibilidad actual.",
             },
         )
@@ -461,7 +475,7 @@ def test_supervisor_rechaza_compra_notifica_cliente_sin_descontar_stock(monkeypa
                 codigo_cotizacion="JUA-0612",
                 chat_id="777",
                 cliente_nombre="Juan",
-                fecha_entrega_solicitada="08/12/2026",
+                fecha_entrega_solicitada=_proxima_fecha_habil(),
                 items_json=[{"sku": "CEM-SOL-42", "cantidad": 20, "valor_unitario": 25.0, "subtotal_item": 500.0}],
                 subtotal=500.00,
                 igv=90.00,
@@ -525,6 +539,10 @@ def test_multiples_compras_mismo_cliente_no_colisionan(monkeypatch):
         finally:
             db.close()
 
+    ddmm = ahora_lima().strftime("%d%m")
+    codigo_1 = f"CAR-{ddmm}-01"
+    fecha_entrega = _proxima_fecha_habil()
+
     with TestingSession() as db:
         db.add(
             Producto(
@@ -538,10 +556,10 @@ def test_multiples_compras_mismo_cliente_no_colisionan(monkeypatch):
         )
         db.add(
             Cotizacion(
-                codigo_cotizacion="CAR-0612-01",
+                codigo_cotizacion=codigo_1,
                 chat_id="123",
                 cliente_nombre="Carlos",
-                fecha_entrega_solicitada="07/12/2026",
+                fecha_entrega_solicitada=fecha_entrega,
                 items_json=[{"sku": "CEM-SOL-42", "cantidad": 5, "valor_unitario": 25.0, "subtotal_item": 125.0}],
                 subtotal=125.00,
                 igv=22.50,
@@ -576,7 +594,7 @@ def test_multiples_compras_mismo_cliente_no_colisionan(monkeypatch):
         codigo_2 = r_cot.json()["codigo"]
         assert codigo_2.endswith("-02")
 
-        # Aunque Gemini devuelva erróneamente CAR-0612-01 del historial cuando el cliente dice "quiero comprarlo",
+        # Aunque Gemini devuelva erróneamente CAR-XXYY-01 del historial cuando el cliente dice "quiero comprarlo",
         # el backend ignora el código no escrito en texto y toma la última cotización vigente (-02).
         monkeypatch.setattr(
             "app.gemini_service.analizar_mensaje",
@@ -584,7 +602,7 @@ def test_multiples_compras_mismo_cliente_no_colisionan(monkeypatch):
                 intencion="ACEPTAR_COT",
                 cliente_nombre="Carlos",
                 fecha_entrega="",
-                codigo_cotizacion="CAR-0612-01",
+                codigo_cotizacion=codigo_1,
                 items=[],
                 confianza=0.99,
                 observacion_ambiguedad="",
@@ -606,7 +624,7 @@ def test_multiples_compras_mismo_cliente_no_colisionan(monkeypatch):
                 intencion="CONSULTAR_CITA_COT",
                 cliente_nombre="Carlos",
                 fecha_entrega="",
-                codigo_cotizacion="CAR-0612",
+                codigo_cotizacion=f"CAR-{ddmm}",
                 items=[],
                 confianza=0.99,
                 observacion_ambiguedad="",
