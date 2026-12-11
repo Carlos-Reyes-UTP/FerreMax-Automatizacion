@@ -99,7 +99,7 @@ def main() -> None:
     col_title, col_auto, col_action = st.columns([4.2, 1.4, 1.2])
     with col_title:
         st.title("FerreMax Distribuciones S.A.C.")
-        st.caption("Panel de Control Comercial, Cotizaciones, Compras e Inventario - Firma Gonzalo")
+        st.caption("Panel de Control Comercial, Cotizaciones, Compras e Inventario - Firma Gonzalo V2")
     with col_auto:
         st.write("")
         auto_refresh = st.toggle("Actualización automática", value=True)
